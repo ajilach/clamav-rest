@@ -239,6 +239,48 @@ func (e *errRecordingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+type urlScanResult struct {
+	result      *clamd.ScanResult
+	err         error
+	downloadErr error
+}
+
+// scanURLStream bounds both uploading to clamd and waiting for its result. The
+// library's abort channel closes the socket, including a blocked read or write.
+func scanURLStream(ctx context.Context, address string, body io.Reader) urlScanResult {
+	abort := make(chan bool)
+	stop := context.AfterFunc(ctx, func() { close(abort) })
+	defer func() {
+		if stop() {
+			close(abort)
+		}
+	}()
+	completed := make(chan urlScanResult, 1)
+	go func() {
+		reader := &errRecordingReader{r: body}
+		results, err := clamd.NewClamd(address).ScanStream(reader, abort)
+		outcome := urlScanResult{err: err, downloadErr: reader.err}
+		if err == nil {
+			for result := range results {
+				if outcome.result == nil {
+					outcome.result = result
+				}
+			}
+		}
+		// Buffered so cleanup can finish even after the request has timed out.
+		completed <- outcome
+	}()
+	select {
+	case <-ctx.Done():
+		return urlScanResult{err: ctx.Err()}
+	case outcome := <-completed:
+		if err := ctx.Err(); err != nil {
+			return urlScanResult{err: err}
+		}
+		return outcome
+	}
+}
+
 func writeScanResponse(w http.ResponseWriter, resp scanResponse) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(resp.httpStatus)
@@ -263,8 +305,8 @@ func fetchErrorResponse(err error, fileName string) scanResponse {
 	switch {
 	case errors.As(err, &destErr):
 		return errorResponse(http.StatusForbidden, fileName, "url not allowed, "+destErr.reason)
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
-		return errorResponse(http.StatusGatewayTimeout, fileName, "timeout while downloading the file")
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return errorResponse(http.StatusGatewayTimeout, fileName, "request timed out or was canceled while downloading or scanning the file")
 	default:
 		return errorResponse(http.StatusBadGateway, fileName, "unable to download the file")
 	}
@@ -312,8 +354,10 @@ func (s *urlScanner) handle(w http.ResponseWriter, r *http.Request) {
 	log.Printf("Started downloading %v\n", redactURL(target))
 	dlResp, err := s.client.Do(dlReq)
 	if err != nil {
-		log.Printf("Unable to download %v, %v\n", redactURL(target), errors.Unwrap(err))
-		writeScanResponse(w, fetchErrorResponse(err, fileName))
+		resp := fetchErrorResponse(err, fileName)
+		// Nested HTTP errors can contain complete redirect URLs, including credentials.
+		log.Printf("Unable to download %v, %s\n", redactURL(target), resp.Description)
+		writeScanResponse(w, resp)
 		return
 	}
 	defer dlResp.Body.Close()
@@ -324,30 +368,26 @@ func (s *urlScanner) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	c := clamd.NewClamd(s.clamdAddr)
-	body := &errRecordingReader{r: dlResp.Body}
-	abort := make(chan bool)
-	// closing abort lets go-clamd close the connection and end its watcher goroutine
-	defer close(abort)
-
 	log.Printf("Started scanning %v\n", redactURL(target))
-	results, err := c.ScanStream(body, abort)
-	if err != nil {
-		if body.err != nil {
-			log.Printf("Unable to download %v, %v\n", redactURL(target), body.err)
-			writeScanResponse(w, fetchErrorResponse(body.err, fileName))
+	outcome := scanURLStream(ctx, s.clamdAddr, dlResp.Body)
+	if outcome.err != nil {
+		if errors.Is(outcome.err, context.Canceled) || errors.Is(outcome.err, context.DeadlineExceeded) {
+			writeScanResponse(w, fetchErrorResponse(outcome.err, fileName))
 			return
 		}
-		log.Printf("Clamd returned an error, probably a too large file as input (causing broken pipe and closed connection) %v\n", err)
+		if outcome.downloadErr != nil {
+			resp := fetchErrorResponse(outcome.downloadErr, fileName)
+			log.Printf("Unable to download %v, %s\n", redactURL(target), resp.Description)
+			writeScanResponse(w, resp)
+			return
+		}
+		log.Printf("Clamd returned an error, probably a too large file as input (causing broken pipe and closed connection) %v\n", outcome.err)
 		writeScanResponse(w, scanResponse{Status: clamd.RES_PARSE_ERROR, Description: "File size limit exceeded", FileName: fileName, httpStatus: http.StatusRequestEntityTooLarge})
 		return
 	}
 
 	var resp *scanResponse
-	for s := range results {
-		if resp != nil {
-			continue // drain the channel, only the first result is relevant
-		}
+	if s := outcome.result; s != nil {
 		resp = &scanResponse{Status: s.Status, Description: s.Description, FileName: fileName, httpStatus: getHTTPStatusByClamStatus(s)}
 		log.Printf("Scan result for %v: %v\n", redactURL(target), s)
 	}
@@ -356,9 +396,10 @@ func (s *urlScanner) handle(w http.ResponseWriter, r *http.Request) {
 	case resp != nil && resp.Status == clamd.RES_FOUND:
 		// a virus found in a partial download is still a virus
 		writeScanResponse(w, *resp)
-	case body.err != nil:
-		log.Printf("Download of %v was interrupted, %v\n", redactURL(target), body.err)
-		writeScanResponse(w, fetchErrorResponse(body.err, fileName))
+	case outcome.downloadErr != nil:
+		errResp := fetchErrorResponse(outcome.downloadErr, fileName)
+		log.Printf("Download of %v was interrupted, %s\n", redactURL(target), errResp.Description)
+		writeScanResponse(w, errResp)
 	case resp == nil:
 		writeScanResponse(w, errorResponse(http.StatusInternalServerError, fileName, "no response from clamd"))
 	default:

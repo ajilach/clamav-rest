@@ -3,9 +3,11 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -291,5 +293,100 @@ func TestScanURL_Rejected(t *testing.T) {
 				t.Errorf("response leaks the query string: %s", rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestScanURL_ClamdCancellation(t *testing.T) {
+	for _, cancelRequest := range []bool{false, true} {
+		name := "deadline"
+		if cancelRequest {
+			name = "client cancellation"
+		}
+		t.Run(name, func(t *testing.T) {
+			files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.WriteString(w, "hello world")
+			}))
+			defer files.Close()
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			accepted := make(chan net.Conn, 1)
+			closed := make(chan struct{})
+			go func() {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				accepted <- conn
+				// Consume the upload but never return a scan result.
+				io.Copy(io.Discard, conn)
+				close(closed)
+			}()
+
+			timeout := 100 * time.Millisecond
+			if cancelRequest {
+				timeout = 5 * time.Second
+			}
+			s := newURLScanner(scanURLConfig{allowPrivateNetworks: true, allowScanURL: true, timeout: timeout}, "tcp://"+ln.Addr().String())
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			req := httptest.NewRequest(http.MethodPost, "/scanUrl", strings.NewReader(urlBody(files.URL))).WithContext(ctx)
+			rec := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				s.handle(rec, req)
+				close(done)
+			}()
+			var conn net.Conn
+			select {
+			case conn = <-accepted:
+				defer conn.Close()
+			case <-time.After(time.Second):
+				t.Fatal("scanner did not connect to clamd")
+			}
+			if cancelRequest {
+				cancel()
+			}
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Error("scan did not stop after cancellation or deadline")
+				conn.Close()
+				<-done
+			}
+			if !cancelRequest && rec.Code != http.StatusGatewayTimeout {
+				t.Errorf("got HTTP %d, want 504 for stalled clamd", rec.Code)
+			}
+			select {
+			case <-closed:
+			case <-time.After(time.Second):
+				t.Error("clamd connection remained open")
+			}
+		})
+	}
+}
+
+func TestScanURL_RedirectErrorRedaction(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://user:private-password@example.com/%zz?X-Amz-Signature=private-signature")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer files.Close()
+	s := newURLScanner(scanURLConfig{allowPrivateNetworks: true, allowScanURL: true, timeout: time.Second}, "tcp://127.0.0.1:1")
+	rec, _ := doScanURL(t, s, urlBody(files.URL))
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("got HTTP %d, want 502 for invalid redirect", rec.Code)
+	}
+	for _, secret := range []string{"private-password", "private-signature"} {
+		if strings.Contains(logs.String(), secret) || strings.Contains(rec.Body.String(), secret) {
+			t.Errorf("redirect error leaked %q", secret)
+		}
 	}
 }

@@ -156,7 +156,7 @@ Content-Length: 33
 - 422 - Filename is missing in MimePart
 - 501 - Unknown request
 - 502 - Bad Gateway: `/scanUrl` was unable to download the file, e.g. the remote server responded with an error
-- 504 - Gateway Timeout: `/scanUrl` did not finish downloading the file within `SCAN_URL_TIMEOUT`
+- 504 - Gateway Timeout: `/scanUrl` did not finish downloading and scanning the file within `SCAN_URL_TIMEOUT`
 
 ### Security considerations
 
@@ -242,7 +242,7 @@ Below is the complete list of available options that can be used to customize yo
 | `SCAN_URL_ALLOW`      | Allow the `/scanUrl` endpoint. Default true                                                             |
 | `SCAN_URL_ALLOWED_HOSTS` | Semicolon separated list of hosts `/scanUrl` may download from, e.g. `minio.internal;*.amazonaws.com`. A leading `*.` matches all subdomains. Defaults to all hosts (optional) |
 | `SCAN_URL_ALLOW_PRIVATE_NETWORKS` | Allow `/scanUrl` to download from private, loopback and link-local addresses. Defaults to `false` |
-| `SCAN_URL_TIMEOUT`    | Maximum time `/scanUrl` may take to download a file, as a Go duration like `30s` or `5m`. Defaults to `2m` |
+| `SCAN_URL_TIMEOUT`    | Maximum time `/scanUrl` may take to download and scan a file, as a Go duration like `30s` or `5m`. Defaults to `2m` |
 
 ### TLS Certificates
 
