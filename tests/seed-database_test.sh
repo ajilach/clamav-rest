@@ -146,6 +146,16 @@ else
     fail "keeps a newer .cld alongside an older .cvd: $output"
 fi
 
+# 11) read-only root filesystems may have no writable global temporary directory.
+dir=$work/11
+mkdir -p "$dir" && cp "$bundled"/*.cvd "$dir/"
+output=$(TMPDIR="$work/no-global-temp" "$seed" "$bundled" "$dir" 2>&1)
+if [ $? -eq 0 ] && [ -z "$output" ]; then
+    pass "verifies existing databases without a writable global temp directory"
+else
+    fail "verifies existing databases without a writable global temp directory: $output"
+fi
+
 if [ $failures -ne 0 ]; then
     echo "$failures seed-database test(s) failed"
     exit 1

@@ -40,7 +40,8 @@ db_version() {
 
 verify_cvd() {
     local directory path status=1
-    directory=$(mktemp -d) || return 1
+    # Only the database volume is guaranteed writable in read-only containers.
+    directory=$(mktemp -d "$dst/.seed-verify.XXXXXX") || return 1
     path="$(cd "$(dirname "$1")" && pwd)/${1##*/}"
     # sigtool prefers a sibling .cld even when given a .cvd filename. An alias
     # without that sibling makes it verify exactly the candidate we selected.
