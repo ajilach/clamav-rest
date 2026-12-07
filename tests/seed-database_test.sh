@@ -119,6 +119,33 @@ else
     fail "fails with a clear error if the directory is not writable (exit $status): $output"
 fi
 
+# 9) a stale .cld must not hide a newer, valid .cvd of the same database.
+# The synthetic bundled header is older than the real signed database copied below.
+older_bundle=$work/older-bundle
+mkdir -p "$older_bundle"
+fake_db "$older_bundle/daily.cvd" $((daily_version - 1))
+dir=$work/9
+mkdir -p "$dir" && cp "$bundled/daily.cvd" "$dir/"
+fake_db "$dir/daily.cld" $((daily_version - 2))
+output=$("$seed" "$older_bundle" "$dir")
+if same_file "$bundled/daily.cvd" "$dir/daily.cvd" && [ ! -e "$dir/daily.cld" ] && [ -z "$output" ]; then
+    pass "keeps a newer .cvd alongside an older .cld"
+else
+    fail "keeps a newer .cvd alongside an older .cld: $output"
+fi
+
+# 10) selecting both candidates must also preserve a newer patched .cld.
+dir=$work/10
+mkdir -p "$dir" && cp "$bundled"/*.cvd "$dir/"
+fake_db "$dir/daily.cld" $((daily_version + 1))
+output=$("$seed" "$bundled" "$dir")
+if [ "$(head -c 512 "$dir/daily.cld" | cut -d: -f3)" = $((daily_version + 1)) ] &&
+    same_file "$bundled/daily.cvd" "$dir/daily.cvd" && [ -z "$output" ]; then
+    pass "keeps a newer .cld alongside an older .cvd"
+else
+    fail "keeps a newer .cld alongside an older .cvd: $output"
+fi
+
 if [ $failures -ne 0 ]; then
     echo "$failures seed-database test(s) failed"
     exit 1

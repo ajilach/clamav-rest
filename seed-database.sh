@@ -12,6 +12,8 @@
 #   because the CDN blocks or rate-limits the node.
 # A .cld is never replaced because of the verification: freshclam creates it by patching a .cvd and it has
 # no signature of its own. Only a newer bundled version replaces it.
+# If both formats exist, the newest usable copy wins; an older .cld is removed
+# when it would mask a verified newer .cvd.
 
 src=$1
 dst=$2
@@ -36,6 +38,20 @@ db_version() {
     fi
 }
 
+verify_cvd() {
+    local directory path status=1
+    directory=$(mktemp -d) || return 1
+    path="$(cd "$(dirname "$1")" && pwd)/${1##*/}"
+    # sigtool prefers a sibling .cld even when given a .cvd filename. An alias
+    # without that sibling makes it verify exactly the candidate we selected.
+    if ln -s "$path" "$directory/database.cvd" &&
+        sigtool --info "$directory/database.cvd" 2>/dev/null | grep -q "^Verification OK"; then
+        status=0
+    fi
+    rm -rf "$directory"
+    return "$status"
+}
+
 if ! mkdir -p "$dst" || [ ! -w "$dst" ]; then
     echo "ERROR: the database directory $dst does not exist or is not writable for user $(id -un), clamd will not be able to start without a database." >&2
     exit 1
@@ -50,29 +66,41 @@ for bundled in "$src"/*.cvd; do
     name=${name%.cvd}
     bundled_version=$(db_version "$bundled")
 
-    # freshclam keeps either a .cld or a .cvd of a database, the .cld being the patched, newer one
+    # Interrupted or manual updates can leave both files. Choose the newest usable
+    # candidate so that a stale .cld cannot hide a newer .cvd and cause a downgrade.
     existing=""
+    existing_version=""
+    invalid_reason=""
     for f in "$dst/$name.cld" "$dst/$name.cvd"; do
-        if [ -s "$f" ]; then
+        [ -s "$f" ] || continue
+        candidate_version=$(db_version "$f")
+        if [ -z "$candidate_version" ]; then
+            invalid_reason="$f has no valid header"
+        elif [[ "$f" == *.cvd ]] && ! verify_cvd "$f"; then
+            invalid_reason="$f failed verification"
+        elif [ -z "$existing" ] || [ "$candidate_version" -gt "$existing_version" ]; then
             existing=$f
-            break
+            existing_version=$candidate_version
         fi
     done
 
     reason=""
     if [ -z "$existing" ]; then
-        reason="there is no $name.cvd or $name.cld in $dst"
-    else
-        existing_version=$(db_version "$existing")
-        if [ -z "$existing_version" ]; then
-            reason="$existing has no valid header"
-        elif [[ "$existing" == *.cvd ]] && ! sigtool --info "$existing" 2>/dev/null | grep -q "^Verification OK"; then
-            reason="$existing failed verification"
-        elif [ -n "$bundled_version" ] && [ "$bundled_version" -gt "$existing_version" ]; then
-            reason="$existing has the older version $existing_version"
-        fi
+        reason=${invalid_reason:-"there is no $name.cvd or $name.cld in $dst"}
+    elif [ -n "$bundled_version" ] && [ "$bundled_version" -gt "$existing_version" ]; then
+        reason="$existing has the older version $existing_version"
     fi
-    [ -n "$reason" ] || continue
+    if [ -z "$reason" ]; then
+        # ClamAV also prefers .cld while loading. Remove a stale/invalid .cld
+        # only after verifying that the existing .cvd is the newest usable copy.
+        if [ "$existing" = "$dst/$name.cvd" ] && [ -e "$dst/$name.cld" ]; then
+            if ! rm -f "$dst/$name.cld"; then
+                echo "ERROR: unable to remove stale $dst/$name.cld" >&2
+                status=1
+            fi
+        fi
+        continue
+    fi
 
     echo "Using the bundled $name database (version ${bundled_version:-unknown}), because $reason."
     # copy under a temporary name first, so an interrupted copy never leaves a broken database behind
