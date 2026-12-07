@@ -8,6 +8,7 @@
     "enabled": true,
     "automerge": true,
     "automergeType": "pr",
-    "automergeStrategy": "squash"
+    "automergeStrategy": "squash",
+    "platformAutomerge": false
   }
 }
