@@ -27,7 +27,7 @@ in
     };
 
     proxyVendor = true;
-    vendorHash = "sha256-53Q+0BB13KpLmwEkrJ655aUCj3ZiEsFwCAYW87izxH4=";
+    vendorHash = "sha256-sRhramAPf4L9oroDaRezMO10+sTq4X43KoM0s1UrEjU=";
 
     doCheck = false;
     meta = with lib; {
