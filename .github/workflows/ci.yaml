@@ -137,8 +137,9 @@ jobs:
 
       - name: Check CA bundle for distrusted roots
         run: |
-          image=$(docker images --format '{{.Repository}}:{{.Tag}}' "${REGISTRY_IMAGE}" | head -n 1)
-          if [ -z "$image" ]; then echo "no ${REGISTRY_IMAGE} image loaded"; exit 1; fi
+          # the build job exports the image without a tag, so take whatever docker load reports
+          image=$(docker load --input /tmp/image-linux-amd64.tar | sed -n -E 's/^Loaded image( ID)?: //p' | tail -n 1)
+          if [ -z "$image" ]; then echo "no image in /tmp/image-linux-amd64.tar"; exit 1; fi
           docker run --rm --entrypoint sh "$image" -c 'cat /etc/ssl/cert.pem /etc/ssl/certs/*' > /tmp/image-certs.pem
           count=$(grep -c -e '-----BEGIN CERTIFICATE-----' /tmp/image-certs.pem || true)
           echo "certificates in $image: $count"
