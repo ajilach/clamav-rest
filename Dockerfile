@@ -36,6 +36,15 @@ RUN apk --no-cache add clamav clamav-libunrar \
   && chown clamav:clamav /run/clamav 
 
 
+# Remove distrusted root CAs (emSign, AAA Certificate Services) from the system CA bundle.
+# Keep this after the last apk call: a later upgrade of ca-certificates-bundle restores them.
+# The script fails the build if one of them is still in /etc/ssl/certs afterwards.
+COPY remove-distrusted-roots.sh /tmp/
+RUN apk add --no-cache --virtual .ca-filter openssl \
+  && /tmp/remove-distrusted-roots.sh \
+  && apk del --no-cache .ca-filter \
+  && rm /tmp/remove-distrusted-roots.sh
+
 # Configure clamAV to run in foreground with port 3310
 RUN sed -i 's/^#Foreground .*$/Foreground yes/g' /etc/clamav/clamd.conf \
   && sed -i 's/^#TCPSocket .*$/TCPSocket 3310/g' /etc/clamav/clamd.conf \
