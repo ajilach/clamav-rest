@@ -126,22 +126,38 @@ jobs:
 
       - name: Load image
         run: |
-          docker load --input /tmp/image-linux-amd64.tar
+          # the build job exports the image without a tag, so take whatever docker load reports
+          image=$(docker load --input /tmp/image-linux-amd64.tar | sed -n -E 's/^Loaded image( ID)?: //p' | tail -n 1)
+          if [ -z "$image" ]; then echo "no image in /tmp/image-linux-amd64.tar"; exit 1; fi
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
           docker images
 
       - name: Validate image
         run: |
-          # Test that the image runs
-          docker run --rm ${{ env.REGISTRY_IMAGE }}:sha-${GITHUB_SHA::7} --help || true
+          # start the service and scan a clean file and the EICAR test string
+          docker run -d --name clamav-rest -p 9000:9000 "$IMAGE"
+          ready=false
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:9000/version 2>/dev/null | grep -q '"Clamav"'; then ready=true; break; fi
+            sleep 5
+          done
+          if [ "$ready" != true ]; then echo "clamd not ready after 300s"; docker logs clamav-rest; exit 1; fi
+          curl -fsS http://localhost:9000/version; echo
+
+          status=$(printf 'hello world' | curl -s -o /tmp/clean.json -w '%{http_code}' -F 'file=@-;filename=clean.txt' http://localhost:9000/v2/scan)
+          cat /tmp/clean.json; echo
+          if [ "$status" != 200 ]; then echo "clean file: expected 200, got $status"; docker logs clamav-rest; exit 1; fi
+
+          eicar='X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'
+          status=$(printf '%s' "$eicar" | curl -s -o /tmp/eicar.json -w '%{http_code}' -F 'file=@-;filename=eicar.txt' http://localhost:9000/v2/scan)
+          cat /tmp/eicar.json; echo
+          if [ "$status" != 406 ]; then echo "EICAR: expected 406, got $status"; docker logs clamav-rest; exit 1; fi
           echo "✅ Image validation completed"
 
       - name: Check CA bundle for distrusted roots
         run: |
-          # the build job exports the image without a tag, so take whatever docker load reports
-          image=$(docker load --input /tmp/image-linux-amd64.tar | sed -n -E 's/^Loaded image( ID)?: //p' | tail -n 1)
-          if [ -z "$image" ]; then echo "no image in /tmp/image-linux-amd64.tar"; exit 1; fi
-          docker run --rm --entrypoint sh "$image" -c 'cat /etc/ssl/cert.pem /etc/ssl/certs/*' > /tmp/image-certs.pem
+          docker run --rm --entrypoint sh "$IMAGE" -c 'cat /etc/ssl/cert.pem /etc/ssl/certs/*' > /tmp/image-certs.pem
           count=$(grep -c -e '-----BEGIN CERTIFICATE-----' /tmp/image-certs.pem || true)
-          echo "certificates in $image: $count"
+          echo "certificates in $IMAGE: $count"
           if [ "$count" -lt 100 ]; then echo "expected at least 100 certificates"; exit 1; fi
           ./remove-distrusted-roots.sh --check /tmp/image-certs.pem
