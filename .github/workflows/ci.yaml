@@ -134,3 +134,13 @@ jobs:
           # Test that the image runs
           docker run --rm ${{ env.REGISTRY_IMAGE }}:sha-${GITHUB_SHA::7} --help || true
           echo "✅ Image validation completed"
+
+      - name: Check CA bundle for distrusted roots
+        run: |
+          image=$(docker images --format '{{.Repository}}:{{.Tag}}' "${REGISTRY_IMAGE}" | head -n 1)
+          if [ -z "$image" ]; then echo "no ${REGISTRY_IMAGE} image loaded"; exit 1; fi
+          docker run --rm --entrypoint sh "$image" -c 'cat /etc/ssl/cert.pem /etc/ssl/certs/*' > /tmp/image-certs.pem
+          count=$(grep -c -e '-----BEGIN CERTIFICATE-----' /tmp/image-certs.pem || true)
+          echo "certificates in $image: $count"
+          if [ "$count" -lt 100 ]; then echo "expected at least 100 certificates"; exit 1; fi
+          ./remove-distrusted-roots.sh --check /tmp/image-certs.pem

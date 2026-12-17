@@ -20,6 +20,7 @@ ClamAV virus/malware scanner with REST API. This is a two in one docker image wh
 - [Configuration](#configuration)
   - [Environment Variables](#environment-variables)
   - [TLS Certificates](#tls-certificates)
+  - [Trusted Root CAs](#trusted-root-cas)
   - [Custom freshclam.conf](#custom-freshclamconf)
   - [Airgapped Environments](#airgapped-environments)
   - [Networking](#networking)
@@ -267,6 +268,15 @@ kubectl create secret tls clamav-rest-tls \
 ```
 
 You can also override the certificate paths using the `SSL_CERT` and `SSL_KEY` environment variables.
+
+### Trusted Root CAs
+
+Outgoing HTTPS connections (freshclam signature updates, `/scanUrl` downloads) use the Alpine system CA bundle, with these roots removed at build time by `remove-distrusted-roots.sh`:
+
+- all emSign roots (eMudhra): `emSign Root CA - G1`, `emSign Root CA - C1`, `emSign ECC Root CA - G3`, `emSign ECC Root CA - C3`
+- `AAA Certificate Services` (Comodo/Sectigo)
+
+Servers whose certificate chains up only to one of these roots cannot be reached from the container. The build fails if one of these roots is still present after filtering, and CI checks the CA bundle of the built image.
 
 ### Custom freshclam.conf
 
